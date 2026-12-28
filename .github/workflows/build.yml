@@ -26,6 +26,9 @@ jobs:
           distribution: temurin
           java-version: 17
 
+      - name: Setup Gradle (cache)
+        uses: gradle/actions/setup-gradle@v4
+
       - name: Install dependencies
         run: npm install
 
@@ -40,11 +43,17 @@ jobs:
       - name: Sync web files
         run: npx cap sync android
 
-      - name: Build APK
+      - name: Build APK (with retries)
         working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug
+          for i in 1 2 3; do
+            echo "=== Попытка $i ==="
+            ./gradlew assembleDebug --no-daemon && exit 0
+            echo "Сбой, ждём 60 секунд..."
+            sleep 60
+          done
+          exit 1
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
