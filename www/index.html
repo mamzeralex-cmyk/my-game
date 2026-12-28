@@ -1,39 +1,314 @@
 <!DOCTYPE html>
-<html>
+<html lang="ru">
 <head>
-  <meta charset="utf-8">
-  <title>Моя игра</title>
-  <style>
-    body { margin: 0; background: #222; display: flex; justify-content: center; align-items: center; height: 100vh; }
-    canvas { background: #111; border: 2px solid #555; }
-  </style>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>Football Manager 3D</title>
+<style>
+  html,body{margin:0;height:100%;background:#111;color:#fff;font-family:sans-serif;overflow:hidden}
+  #menu{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;background:#0b3d1e;z-index:2}
+  select,button{font-size:18px;padding:10px 16px;border-radius:8px;border:0}
+  button{background:#ffc107;font-weight:bold}
+  #hud{position:absolute;top:0;left:0;right:0;text-align:center;font-size:20px;padding:8px;background:rgba(0,0,0,.55);display:none;z-index:1}
+  #tactics{position:absolute;bottom:10px;left:0;right:0;display:none;justify-content:center;gap:8px;z-index:1}
+  #msg{position:absolute;top:40%;left:0;right:0;text-align:center;font-size:44px;font-weight:bold;text-shadow:0 0 10px #000;z-index:1;pointer-events:none}
+</style>
+<script type="importmap">{"imports":{"three":"./lib/three.module.js"}}</script>
 </head>
 <body>
-<canvas id="game" width="600" height="400"></canvas>
-<script>
-  const canvas = document.getElementById("game");
-  const ctx = canvas.getContext("2d");
-  const player = { x: 280, y: 180, size: 40, speed: 4 };
-  const keys = {};
+<div id="menu">
+  <h1>⚽ Football Manager 3D</h1>
+  <label>Твоя команда: <select id="teamSel"></select></label>
+  <label>Схема: <select id="formSel"></select></label>
+  <button id="start">Начать матч</button>
+</div>
+<div id="hud"></div>
+<div id="msg"></div>
+<div id="tactics">
+  <button data-m="-1">🛡 Защита</button>
+  <button data-m="0">⚖ Баланс</button>
+  <button data-m="1">⚔ Атака</button>
+</div>
 
-  addEventListener("keydown", e => keys[e.key] = true);
-  addEventListener("keyup", e => keys[e.key] = false);
+<script type="module">
+import * as THREE from "three";
 
-  function update() {
-    if (keys["ArrowLeft"])  player.x -= player.speed;
-    if (keys["ArrowRight"]) player.x += player.speed;
-    if (keys["ArrowUp"])    player.y -= player.speed;
-    if (keys["ArrowDown"])  player.y += player.speed;
+const W = 105, H = 68, GOAL = 3.66;
+const TEAMS = [
+  {name:"Red Lions",     color:0xd32f2f, att:78, mid:74, def:72},
+  {name:"Blue Sharks",   color:0x1976d2, att:72, mid:78, def:70},
+  {name:"Purple Eagles", color:0x7b1fa2, att:70, mid:70, def:78},
+  {name:"Black Wolves",  color:0x424242, att:80, mid:68, def:68},
+  {name:"Orange Tigers", color:0xef6c00, att:66, mid:72, def:76},
+];
+// [доля длины поля от своих ворот, доля ширины -1..1]
+const FORM = {
+  "4-4-2": [[.04,0],[.22,-.75],[.22,-.25],[.22,.25],[.22,.75],[.5,-.75],[.45,-.25],[.45,.25],[.5,.75],[.75,-.25],[.75,.25]],
+  "4-3-3": [[.04,0],[.22,-.75],[.22,-.25],[.22,.25],[.22,.75],[.45,-.4],[.42,0],[.45,.4],[.75,-.6],[.8,0],[.75,.6]],
+  "3-5-2": [[.04,0],[.22,-.5],[.2,0],[.22,.5],[.5,-.85],[.45,-.4],[.42,0],[.45,.4],[.5,.85],[.75,-.25],[.75,.25]],
+};
+
+const $ = id => document.getElementById(id);
+const teamSel = $("teamSel"), formSel = $("formSel");
+TEAMS.forEach((t,i) => teamSel.add(new Option(t.name, i)));
+Object.keys(FORM).forEach(f => formSel.add(new Option(f, f)));
+
+// ---------- 3D сцена ----------
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x87ceeb);
+const camera = new THREE.PerspectiveCamera(50, innerWidth/innerHeight, 0.1, 400);
+const renderer = new THREE.WebGLRenderer({antialias:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+document.body.appendChild(renderer.domElement);
+addEventListener("resize", () => {
+  renderer.setSize(innerWidth, innerHeight);
+  camera.aspect = innerWidth/innerHeight; camera.updateProjectionMatrix();
+});
+scene.add(new THREE.AmbientLight(0xffffff, 0.75));
+const sun = new THREE.DirectionalLight(0xffffff, 0.8); sun.position.set(30,60,20); scene.add(sun);
+
+// поле с разметкой
+(function buildPitch(){
+  const c = document.createElement("canvas"); c.width = 1050; c.height = 680;
+  const g = c.getContext("2d");
+  for (let i=0;i<10;i++){ g.fillStyle = i%2 ? "#2e8b3a" : "#2a7d34"; g.fillRect(i*105,0,105,680); }
+  g.strokeStyle = "#fff"; g.lineWidth = 3;
+  const S = 10, cx = 525, cy = 340;
+  g.strokeRect(5,5,1040,670);
+  g.beginPath(); g.moveTo(cx,5); g.lineTo(cx,675); g.stroke();
+  g.beginPath(); g.arc(cx,cy,91.5,0,7); g.stroke();
+  g.strokeRect(5, cy-201.6, 165, 403.2); g.strokeRect(1045-165, cy-201.6, 165, 403.2);
+  g.strokeRect(5, cy-91.6, 55, 183.2);   g.strokeRect(1045-55, cy-91.6, 55, 183.2);
+  const pitch = new THREE.Mesh(new THREE.PlaneGeometry(W+10, H+6.5),
+    new THREE.MeshLambertMaterial({map:new THREE.CanvasTexture(c)}));
+  pitch.rotation.x = -Math.PI/2; scene.add(pitch);
+  const mat = new THREE.MeshLambertMaterial({color:0xffffff});
+  [-1,1].forEach(s => {
+    [-GOAL, GOAL].forEach(z => {
+      const post = new THREE.Mesh(new THREE.BoxGeometry(.2,2.44,.2), mat);
+      post.position.set(s*W/2, 1.22, z); scene.add(post);
+    });
+    const bar = new THREE.Mesh(new THREE.BoxGeometry(.2,.2,GOAL*2+.2), mat);
+    bar.position.set(s*W/2, 2.44, 0); scene.add(bar);
+  });
+})();
+
+const ballMesh = new THREE.Mesh(new THREE.SphereGeometry(0.45,16,12), new THREE.MeshLambertMaterial({color:0xffffff}));
+scene.add(ballMesh);
+
+// ---------- Матч ----------
+let state = null, players = [];
+
+function homePos(t,i){
+  const f = FORM[state.form[t]][i], dir = t ? -1 : 1;
+  return { x: dir*(f[0]*W - W/2), z: f[1]*H/2*0.9, fx: f[0] };
+}
+
+function startMatch(a, b, formA){
+  const forms = Object.keys(FORM);
+  state = { ti:[a,b], form:[formA, forms[Math.floor(Math.random()*forms.length)]],
+            score:[0,0], minute:0, pause:2, owner:null, m:0, clock:0, over:false,
+            ball:{x:0,y:.3,z:0,vx:0,vy:0,vz:0} };
+  players.forEach(p => scene.remove(p.mesh)); players = [];
+  for (let t=0;t<2;t++) for (let i=0;i<11;i++){
+    const h = homePos(t,i);
+    const col = i===0 ? (t ? 0x00e5ff : 0xffeb3b) : TEAMS[state.ti[t]].color;
+    const mesh = new THREE.Group();
+    const body = new THREE.Mesh(new THREE.CapsuleGeometry(.4,1,4,8), new THREE.MeshLambertMaterial({color:col}));
+    body.position.y = .9;
+    const head = new THREE.Mesh(new THREE.SphereGeometry(.25,10,8), new THREE.MeshLambertMaterial({color:0xffcc99}));
+    head.position.y = 1.85;
+    mesh.add(body, head); scene.add(mesh);
+    players.push({t,i,mesh,x:h.x,z:h.z,role:i===0?"GK":(h.fx<.3?"DEF":h.fx<.6?"MID":"FWD"),
+                  noPick:0,tackle:0,think:0,moving:false});
+  }
+  kickoff(1);
+  $("menu").style.display = "none";
+  $("hud").style.display = "block";
+  $("tactics").style.display = "flex";
+  $("msg").textContent = "Начало матча!";
+}
+
+function kickoff(t){ // t — команда, начинающая с центра
+  const s = state;
+  players.forEach(p => { const h = homePos(p.t,p.i); p.x = h.x; p.z = h.z; p.noPick = 0; });
+  Object.assign(s.ball, {x:0,y:.3,z:0,vx:0,vy:0,vz:0});
+  const k = players.find(p => p.t===t && p.i===9);
+  k.x = 0; k.z = 0; s.owner = k; k.think = .5;
+}
+
+function kick(p,tx,tz,speed,vy,err){
+  const a = Math.atan2(tz-p.z, tx-p.x) + (Math.random()-.5)*err, b = state.ball;
+  b.vx = Math.cos(a)*speed; b.vz = Math.sin(a)*speed; b.vy = vy; b.y = .4;
+  state.owner = null; p.noPick = .7;
+}
+
+function goal(t){
+  const s = state;
+  s.score[t]++;
+  $("msg").textContent = "ГОЛ! " + TEAMS[s.ti[t]].name;
+  s.pause = 3;
+  kickoff(1-t);
+}
+
+function update(dt){
+  const s = state, b = s.ball;
+  s.clock += dt;
+  if (s.over) return;
+  players.forEach(p => { p.noPick-=dt; p.tackle-=dt; p.think-=dt; p.moving=false; });
+  if (s.pause > 0){
+    s.pause -= dt;
+    if (s.pause <= 0) $("msg").textContent = "";
+    return;
+  }
+  s.minute += dt*0.5;               // 90 игровых минут = 3 реальные минуты
+  if (s.minute >= 90){
+    s.over = true;
+    $("msg").textContent = `Финал: ${s.score[0]} : ${s.score[1]}`;
+    setTimeout(() => {
+      $("menu").style.display="flex"; $("hud").style.display="none";
+      $("tactics").style.display="none"; $("msg").textContent=""; state=null;
+    }, 4000);
+    return;
+  }
+  const o = s.owner;
+
+  // кто бежит к мячу
+  const chase = [null,null];
+  for (let t=0;t<2;t++){
+    let best = 1e9;
+    players.forEach(p => {
+      if (p.t!==t) return;
+      const d = Math.hypot(p.x-b.x, p.z-b.z);
+      if (p.role==="GK" && d>14) return;
+      if (d<best){ best=d; chase[t]=p; }
+    });
   }
 
-  function draw() {
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    ctx.fillStyle = "lime";
-    ctx.fillRect(player.x, player.y, player.size, player.size);
+  // движение
+  players.forEach(p => {
+    const dir = p.t ? -1 : 1, team = TEAMS[s.ti[p.t]];
+    let spd = 7 + team.mid/100*2.5, tx, tz;
+    if (p === o){ tx = dir*W/2; tz = p.z*.7; spd *= .85; }
+    else if (p === chase[p.t]){ tx = b.x; tz = b.z; }
+    else {
+      const h = homePos(p.t,p.i);
+      if (p.role==="GK"){ tx = h.x; tz = Math.max(-5, Math.min(5, b.z*.3)); }
+      else {
+        const att = (o && o.t===p.t && p.role!=="DEF") ? 8 : 0;
+        const m = p.t===0 ? s.m : 0;
+        tx = h.x + dir*(att + m*7) + b.x*.35;
+        tz = h.z + b.z*.2;
+      }
+    }
+    const dx = tx-p.x, dz = tz-p.z, d = Math.hypot(dx,dz);
+    if (d > .3){
+      const st = Math.min(d, spd*dt);
+      p.x += dx/d*st; p.z += dz/d*st; p.moving = true;
+    }
+    p.x = Math.max(-W/2, Math.min(W/2, p.x));
+    p.z = Math.max(-H/2, Math.min(H/2, p.z));
+  });
+
+  // действия игрока с мячом
+  if (o && o.think <= 0){
+    const dir = o.t ? -1 : 1, team = TEAMS[s.ti[o.t]];
+    o.think = .4 + Math.random()*.5;
+    const dg = Math.hypot(dir*W/2 - o.x, o.z);
+    if (o.role==="GK"){ pass(o,dir,team,true); }
+    else if (dg < 27 && Math.random() < .65){
+      const spread = GOAL + (100-team.att)*.06;
+      kick(o, dir*(W/2+2), (Math.random()-.5)*2*spread, 30, 1+Math.random()*3, (100-team.att)/100*.2);
+    }
+    else if (Math.random() < .4) pass(o,dir,team,false);
   }
 
-  function loop() { update(); draw(); requestAnimationFrame(loop); }
-  loop();
+  // отбор мяча
+  if (s.owner){
+    for (const p of players){
+      if (p.t!==s.owner.t && p.tackle<=0 && Math.hypot(p.x-s.owner.x,p.z-s.owner.z) < 1.6){
+        p.tackle = .9;
+        if (Math.random() < .22 + (TEAMS[s.ti[p.t]].def - TEAMS[s.ti[s.owner.t]].mid)/250){
+          s.owner.noPick = .8; s.owner = p; p.think = .5;
+          break;
+        }
+      }
+    }
+  }
+
+  // мяч
+  if (s.owner){
+    const q = s.owner, dir = q.t ? -1 : 1;
+    b.x = q.x + dir*.8; b.z = q.z; b.y = .3; b.vx = b.vy = b.vz = 0;
+  } else {
+    b.x += b.vx*dt; b.z += b.vz*dt;
+    b.vy -= 25*dt; b.y += b.vy*dt;
+    if (b.y < .3){ b.y = .3; b.vy = b.vy < -2 ? -b.vy*.5 : 0; }
+    if (b.y < .35){ const f = Math.max(0, 1-.5*dt); b.vx *= f; b.vz *= f; }
+    if (Math.abs(b.z) > H/2){ b.z = Math.sign(b.z)*H/2; b.vz *= -.6; }
+    if (Math.abs(b.x) > W/2){
+      if (Math.abs(b.z) < GOAL && b.y < 2.44){ goal(b.x>0 ? 0 : 1); return; }
+      b.x = Math.sign(b.x)*W/2; b.vx *= -.6;
+    }
+    // подбор мяча
+    let best = null, bd = 1e9;
+    players.forEach(p => {
+      if (p.noPick > 0) return;
+      const gk = p.role==="GK", d = Math.hypot(p.x-b.x, p.z-b.z);
+      if (d < (gk?2.4:1.3) && b.y < (gk?2.6:1.5) && d < bd){ bd = d; best = p; }
+    });
+    if (best){
+      const sp = Math.hypot(b.vx,b.vz);
+      if (best.role==="GK" && sp > 14 &&
+          Math.random() > .55 + TEAMS[s.ti[best.t]].def/500){
+        best.noPick = .5;           // вратарь не удержал/не достал
+      } else { s.owner = best; best.think = .6; }
+    }
+  }
+}
+
+function pass(o,dir,team,long){
+  const mates = players.filter(p => p.t===o.t && p!==o && p.role!=="GK" &&
+      (p.x-o.x)*dir > 2 && Math.hypot(p.x-o.x,p.z-o.z) < (long?70:40));
+  if (!mates.length) return;
+  const r = mates[Math.floor(Math.random()*mates.length)];
+  const d = Math.hypot(r.x-o.x, r.z-o.z);
+  kick(o, r.x+dir*3, r.z, Math.min(30, d*.55+5), long?5:1, (100-team.mid)/100*.6);
+}
+
+function sync(){
+  const s = state, b = s.ball;
+  players.forEach(p => {
+    p.mesh.position.set(p.x, p.moving ? Math.abs(Math.sin(s.clock*10+p.i))*.12 : 0, p.z);
+  });
+  ballMesh.position.set(b.x, b.y, b.z);
+  const cx = b.x*.6;
+  camera.position.x += (cx - camera.position.x)*.08;
+  camera.position.set(camera.position.x, 38, 48);
+  camera.lookAt(camera.position.x, 0, 2);
+  $("hud").textContent =
+    `${TEAMS[s.ti[0]].name} ${s.score[0]} : ${s.score[1]} ${TEAMS[s.ti[1]].name}  |  ${Math.floor(s.minute)}'`;
+}
+
+// ---------- Управление ----------
+$("start").onclick = () => {
+  const my = +teamSel.value; let op;
+  do { op = Math.floor(Math.random()*TEAMS.length); } while (op === my);
+  startMatch(my, op, formSel.value);
+};
+document.querySelectorAll("#tactics button").forEach(btn =>
+  btn.onclick = () => { if (state) state.m = +btn.dataset.m; });
+
+camera.position.set(0,38,48); camera.lookAt(0,0,2);
+let last = performance.now();
+function loop(now){
+  const dt = Math.min(.05, (now-last)/1000); last = now;
+  if (state){ update(dt); if (state) sync(); }
+  renderer.render(scene, camera);
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
 </script>
 </body>
 </html>
